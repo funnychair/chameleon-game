@@ -45,7 +45,7 @@ window.addEventListener('resize', resize); resize();
 
 /* ---------------- Audio ---------------- */
 let AC=null;
-function initAudio(){ if(!AC){try{AC=new (window.AudioContext||window.webkitAudioContext)();}catch(e){}} if(AC&&AC.state==='suspended')AC.resume(); }
+function initAudio(){ if(!AC){try{AC=new (window.AudioContext||window.webkitAudioContext)();}catch(e){}} if(AC&&AC.state==='suspended')AC.resume(); if(AC&&(G.mode==='menu'||G.mode==='badges'))MUS.setPhase('menu'); }
 function beep(f,d,t,v,s){ if(!AC)return; const n=AC.currentTime; const o=AC.createOscillator(),g=AC.createGain(); o.type=t||'sine'; o.frequency.setValueAtTime(f,n); if(s)o.frequency.exponentialRampToValueAtTime(Math.max(20,f+s),n+d); g.gain.setValueAtTime(v||0.15,n); g.gain.exponentialRampToValueAtTime(0.0001,n+d); o.connect(g);g.connect(AC.destination);o.start(n);o.stop(n+d); }
 function noise(d,v){ if(!AC)return; const n=AC.currentTime; const len=Math.floor(AC.sampleRate*d); const b=AC.createBuffer(1,len,AC.sampleRate); const dt=b.getChannelData(0); for(let i=0;i<len;i++)dt[i]=(Math.random()*2-1)*(1-i/len); const s=AC.createBufferSource();s.buffer=b; const g=AC.createGain();g.gain.setValueAtTime(v||0.2,n);g.gain.exponentialRampToValueAtTime(0.0001,n+d); const fl=AC.createBiquadFilter();fl.type='lowpass';fl.frequency.value=900; s.connect(fl);fl.connect(g);g.connect(AC.destination);s.start(n); }
 const SFX={
@@ -55,6 +55,134 @@ const SFX={
   start(){beep(440,0.1,'sine',0.12,0);setTimeout(()=>beep(660,0.12,'sine',0.12,0),100);},
   near(){beep(900,0.06,'sine',0.1,500);},
 };
+
+/* ---------------- Round16：自適應 Chiptune 配樂（原創 compositions・Web Audio 即時合成・零第三方素材→自動符合免費可商用）----------------
+   相位隨遊戲狀態機：menu 氛圍垫／intro 心跳／stage 驅動貝斯+琶音（★難度與最後衝刺加速）
+   STAGE CLEAR 凱旋號／死亡 sting／擬態爆發→低通 ducking 呼應子彈時間
+   M 鍵或右上 🔊＝靜音（localStorage cham_muted 持久化）；分頁隱藏時自動停樂、返回續播 */
+let MUS_MUTED=(()=>{try{return localStorage.getItem('cham_muted')==='1';}catch(e){return false;}})();
+const MUS={
+  gain:null, filt:null, timer:null, patName:null, baseBpm:112, step:0, bar:0, nextT:0, _vol:0.3, hiddenWas:null,
+  PROG:[45,41,48,43],                       // Am → F → C → G 貝斯根音（MIDI：A2/F2/C3/G2）
+  IV:[[0,3,7],[0,4,7],[0,4,7],[0,4,7]],     // 和弦間隔：Am 小三度；F/C/G 大三度
+  m2f(m){ return 440*Math.pow(2,(m-69)/12); },
+  ensure(){
+    if(!AC)return false;
+    if(this.gain)return true;
+    this.filt=AC.createBiquadFilter(); this.filt.type='lowpass'; this.filt.frequency.value=16000;
+    this.gain=AC.createGain(); this.gain.gain.value=0.0001;
+    this.gain.connect(this.filt); this.filt.connect(AC.destination);
+    return true;
+  },
+  applyVol(v,r){ if(!this.gain||!AC)return; const t=AC.currentTime; this.gain.gain.cancelScheduledValues(t); this.gain.gain.setTargetAtTime(MUS_MUTED?0.0001:v,t,r||0.06); },
+  toggleMute(){ MUS_MUTED=!MUS_MUTED; try{localStorage.setItem('cham_muted',MUS_MUTED?'1':'0');}catch(e){} this.applyVol(this._vol,0.02); },
+  tone(m,t,d,type,v,glide){
+    const o=AC.createOscillator(),g=AC.createGain();
+    o.type=type||'square'; o.frequency.setValueAtTime(this.m2f(m),t);
+    if(glide)o.frequency.exponentialRampToValueAtTime(Math.max(20,this.m2f(glide)),t+d);
+    g.gain.setValueAtTime(0.0001,t);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002,v),t+0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001,t+d);
+    o.connect(g);g.connect(this.gain);o.start(t);o.stop(t+d+0.03);
+  },
+  hat(t,v){
+    const len=Math.max(1,Math.floor(AC.sampleRate*0.04));
+    const b=AC.createBuffer(1,len,AC.sampleRate);const dta=b.getChannelData(0);
+    for(let i=0;i<len;i++)dta[i]=(Math.random()*2-1)*(1-i/len);
+    const s=AC.createBufferSource();s.buffer=b;
+    const f=AC.createBiquadFilter();f.type='highpass';f.frequency.value=6500;
+    const g=AC.createGain();g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(0.0001,t+0.04);
+    s.connect(f);f.connect(g);g.connect(this.gain);s.start(t);s.stop(t+0.05);
+  },
+  crash(t,v,d){
+    const len=Math.max(1,Math.floor(AC.sampleRate*d));
+    const b=AC.createBuffer(1,len,AC.sampleRate);const dta=b.getChannelData(0);
+    for(let i=0;i<len;i++)dta[i]=(Math.random()*2-1)*Math.pow(1-i/len,2);
+    const s=AC.createBufferSource();s.buffer=b;
+    const f=AC.createBiquadFilter();f.type='lowpass';f.frequency.setValueAtTime(9000,t);f.frequency.exponentialRampToValueAtTime(400,t+d);
+    const g=AC.createGain();g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(0.0001,t+d);
+    s.connect(f);f.connect(g);g.connect(this.gain);s.start(t);s.stop(t+d+0.02);
+  },
+  bpmNow(){
+    let b=this.baseBpm;
+    if(this.patName==='stage'){
+      if(G.curStage)b*=1+0.05*(G.curStage.stars-1);
+      if(G.sprintP>0)b*=1+0.22*G.sprintP;
+    }
+    return b;
+  },
+  setPhase(name,bpm){
+    if(!this.ensure())return;
+    if(this.patName===name&&this.timer!=null)return;    // 冪等：initAudio 每幀被呼叫，不重啟
+    this.patName=name;
+    this.baseBpm=bpm||(name==='menu'?78:name==='intro'?92:112);
+    this.step=0;this.bar=0;this.nextT=AC.currentTime+0.06;
+    this._vol=name==='stage'?0.40:(name==='menu'?0.30:0.35);
+    this.applyVol(this._vol);
+    if(this.timer==null)this.timer=setInterval(()=>{try{this.tick();}catch(e){}},25);
+  },
+  stop(){ this.patName=null; if(this.timer!=null){clearInterval(this.timer);this.timer=null;} this.applyVol(0.0001,0.1); },
+  tick(){
+    if(!AC||!this.patName||!this.gain)return;
+    const now=AC.currentTime;
+    if(this.nextT<now-0.4){this.nextT=now+0.05;this.step=0;}   // 卡頓後重新同步，避免爆音簇
+    while(this.nextT<now+0.18){
+      this.playStep(this.step,this.nextT);
+      this.nextT+=60/this.bpmNow()/4;
+      if(++this.step>=16){this.step=0;this.bar++;}
+    }
+    this.filt.frequency.setTargetAtTime(G.grazeBurst>0?620:16000,now,0.07);   // 擬態爆發→低通 ducking
+  },
+  playStep(s,t){
+    const P=this.patName;
+    if(P==='menu'){
+      if(s%4===0){const n=[69,72,76,79][(s/4)%4];this.tone(n,t,0.9,'sine',0.10);}                 // 輕琶音 A4 C5 E5 G5
+      if(s===0||s===8){this.tone(45,t,2.2,'triangle',0.16);this.tone(52,t,2.2,'triangle',0.09);}  // A2+E3 長墊
+      if(s%8===4)this.hat(t,0.03);
+      return;
+    }
+    if(P==='intro'){
+      if(s%4===0)this.tone(33,t,0.35,'sine',0.26);                                                // A1 心跳
+      if(s%8===2)this.hat(t,0.04);
+      if(G.introTimer<0.6&&s%4===2)this.tone(81,t,0.15,'sine',0.09);                              // 倒數末段高音提示
+      return;
+    }
+    if(P==='stage'){
+      const ci=this.bar%4, root=this.PROG[ci], sp=G.sprintP>0;
+      if(s%2===0){const n=(s%8===6)?root+7:root;this.tone(n,t,0.15,'square',0.17);}               // 驅動貝斯 8分
+      if(sp||s%2===0){const iv=this.IV[ci][(s+this.bar)%3];this.tone(root+12+iv,t,0.09,'square',0.06);}  // 琶音（衝刺全16分）
+      if(s%4===2)this.hat(t,sp?0.075:0.055);                                                      // 反拍 hat
+      if(sp){
+        if(s%2===1)this.hat(t,0.04);
+        if(s===0)this.tone(root+24,t,0.3,'sawtooth',0.09,root+31);                                // 衝刺警報滑音
+      }
+      if(ci===3&&s>=12)this.tone(root+19,t,0.12,'square',0.07);                                   // 解決前色彩音
+      return;
+    }
+  },
+  fanfare(){
+    if(!this.ensure())return;
+    const t0=AC.currentTime+0.02;this.patName=null;
+    const seq=[69,73,76,81,85];                             // A4 C#5 E5 A5 C#6 上行凱旋（明亮成就感）
+    seq.forEach((n,i)=>{this.tone(n,t0+i*0.085,0.4,'square',0.17);this.tone(n-12,t0+i*0.085,0.4,'triangle',0.09);});
+    this.tone(88,t0+seq.length*0.085,1.0,'sine',0.10);
+    this.hat(t0+seq.length*0.085,0.09);
+    this.applyVol(0.5,0.02);setTimeout(()=>this.applyVol(this._vol,0.3),1400);
+  },
+  sting(){
+    if(!this.ensure())return;
+    const t0=AC.currentTime+0.01;this.patName=null;
+    [76,72,69,64,57].forEach((n,i)=>this.tone(n,t0+i*0.12,0.28,'sawtooth',0.13));   // 下行 E5→A3
+    this.tone(33,t0+0.55,1.1,'sine',0.3,26);                                          // 低頻重擊
+    this.crash(t0,0.22,0.9);
+    this.applyVol(0.55,0.02);setTimeout(()=>this.applyVol(0.0001,0.4),1600);
+  },
+};
+// 分頁隐藏自動停樂，返回還原原相位續播
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){ if(MUS.timer!=null&&MUS.patName){ MUS.hiddenWas={p:MUS.patName,b:MUS.baseBpm}; MUS.stop(); } }
+  else if(MUS.hiddenWas){ const h=MUS.hiddenWas; MUS.hiddenWas=null; if(AC)MUS.setPhase(h.p,h.b); }
+});
 
 /* ---------------- 突变池（核心花樣）---------------- */
 const MUTATIONS = [
@@ -177,6 +305,7 @@ canvas.addEventListener('mousemove',e=>setTarget(e.clientX,e.clientY));
 canvas.addEventListener('touchstart',e=>{initAudio();e.preventDefault();const t=e.touches[0];setTarget(t.clientX,t.clientY);},{passive:false});
 canvas.addEventListener('touchmove',e=>{e.preventDefault();const t=e.touches[0];setTarget(t.clientX,t.clientY);},{passive:false});
 window.addEventListener('keydown',e=>{ initAudio(); G.input.keys[e.key.toLowerCase()]=true;
+  if(e.key.toLowerCase()==='m'&&!e.repeat)MUS.toggleMute();   // Round16：M＝靜音切換（全域，含遊戲中）
   if(e.key==='Enter'||e.key===' '){
     if(G.mode==='menu')startGame(0);
     else if(G.mode==='dead'){ if(!G.practice&&G.stageIdx>0)continueRun(G.stageIdx); else startGame(0); }   // Round15：Enter＝主按鈕（繼續該關）
@@ -200,7 +329,10 @@ function tapScreen(x,y){
   if(G.mode==='dead'&&!G.practice&&G.stageIdx>0){ continueRun(G.stageIdx); return; }   // Round15：死亡點空白＝繼續該關
   startGame(0);                              // 點空白處＝從第 1 關開始（沿用舊版行為）
 }
-canvas.addEventListener('mousedown',e=>{ if(G.mode!=='play')tapScreen(e.clientX,e.clientY); });
+canvas.addEventListener('mousedown',e=>{
+  if(G.mode==='play'&&Math.hypot(e.clientX-(W-24),e.clientY-28)<22){ MUS.toggleMute(); return; }   // Round16：遊玩中右上靜音熱區
+  if(G.mode!=='play')tapScreen(e.clientX,e.clientY);
+});
 canvas.addEventListener('touchend',e=>{ if(G.mode!=='play'){ const t=e.changedTouches[0]; if(t)tapScreen(t.clientX,t.clientY); } });
 
 function startGame(fromStage){
@@ -220,7 +352,7 @@ function startGame(fromStage){
   G.stagePhase='intro'; G.introTimer=CFG.introTime;
   G.curStage=STAGES[G.stageIdx % STAGES.length];
   G.bullets.length=0; G.pending.length=0;
-  G.mode='play'; SFX.start();
+  G.mode='play'; SFX.start(); MUS.setPhase('intro');
 }
 // Round15：繼續関 — 死在後面的關卡→直接從該關再戰，不用重打前面。
 // 進度（bestStages）與徽章照算；排行榜/存活紀錄只有完整場（fullRun）才進，維持榜單意義。
@@ -235,7 +367,7 @@ function continueRun(idx){
   G.stagePhase='intro'; G.introTimer=CFG.introTime;
   G.curStage=STAGES[G.stageIdx % STAGES.length];
   G.bullets.length=0; G.pending.length=0;
-  G.mode='play'; SFX.start();
+  G.mode='play'; SFX.start(); MUS.setPhase('intro');
 }
 
 /* ---------------- 持久个人最佳（one-more-try 引擎）---------------- */
@@ -454,6 +586,7 @@ function updateStage(dt){
     G.introTimer-=dt;
     if(G.introTimer<=0){
       G.stagePhase='active'; G.activeTimer=G.curStage.dur;
+      MUS.setPhase('stage');   // Round16：關卡 BGM 開始驅動（★難度越高越快、衝刺再加速）
       G.stageGraze=0;                    // Round10：每關重新算擦身（評價只看這一關）
       G.stagePerfect=0;                  // Round12：極近擦身也只看這一關
       G.sprintAnnounced=false; G.sprintBeatT=0;   // Round13：新關卡重新觸發最後衝刺
@@ -467,6 +600,7 @@ function updateStage(dt){
     if(G.activeTimer<=0){
       // STAGE CLEAR！成就感
       G.stagePhase='clear'; G.clearTimer=CFG.clearTime;
+      MUS.fanfare();   // Round16：過關凱旋號（原創上行琶音）
       G.stagesCleared++;
       if(!G.practice && G.stagesCleared>G.bestStages){ G.bestStages=G.stagesCleared; try{localStorage.setItem('cham_bestStages',String(G.stagesCleared));}catch(e){} }
       const reward=Math.floor(G.curStage.reward*(1+G.loopN*0.5));
@@ -498,6 +632,7 @@ function updateStage(dt){
       G.curStage=STAGES[G.stageIdx % STAGES.length];
       G.bullets.length=0; G.pending.length=0;
       SFX.warn();
+      MUS.setPhase('intro');
     }
   }
 }
@@ -692,6 +827,7 @@ function bulletTip(b){
 }
 function die(killer){
   G.mode='dead'; SFX.hit();
+  MUS.sting();   // Round16：死亡 sting（下行小調＋低頻重擊＋crash）
   G.deathFreeze=0.95;                        // Round8：先凝滯看死因，再彈結算
   const kvx = killer ? (killer.vx||killer.baseVx||0) : 0;
   const kvy = killer ? (killer.vy||killer.baseVy||0) : 0;
@@ -1007,6 +1143,14 @@ function drawHUD(){
     }
   }
   }   // if(G.mode==='play')
+
+  // Round16：靜音指示（右上角；點擊＝切換，M 鍵亦可）
+  if(G.mode==='play'){
+    ctx.save();
+    ctx.globalAlpha=0.45; ctx.font='15px sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(MUS_MUTED?'🔇':'🔊', W-24, 28);
+    ctx.restore();
+  }
 }
 
 /* Round7：canvas 內按鈕 — 手機點、桌機點，都通 */
@@ -1032,6 +1176,13 @@ function drawButton(cx,cy,w,h,label,primary,action,sub){
 }
 
 function drawMenu(){
+  // Round16：音效開關（右上角；全域 M 鍵也可）
+  ctx.save();
+  ctx.font='14px sans-serif'; ctx.textAlign='right'; ctx.textBaseline='middle';
+  ctx.fillStyle=MUS_MUTED?'rgba(255,255,255,0.4)':'rgba(255,255,255,0.75)';
+  ctx.fillText(MUS_MUTED?'🔇 音效：關':'🔊 音效：開', W-18, 28);
+  ctx.restore();
+  G.buttons.push({x:W-120,y:12,w:108,h:32,action:()=>MUS.toggleMute()});
   ctx.textAlign='center';
   ctx.fillStyle='#c07dff'; ctx.shadowBlur=30; ctx.shadowColor='#c07dff';
   ctx.font='bold 52px sans-serif'; ctx.fillText('變 色 龍', W/2, H/2-160);
