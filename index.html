@@ -272,7 +272,7 @@ const G = {
   stagesCleared:0,      // 已通過關卡數
   loopN:0,              // Loop 次数（New Game+）
   practice:false,       // Round7：練習模式（從中段關卡起跑，不計排行榜/最佳）
-  themeCols:['#7dffa0'], faceAng:-Math.PI/2, grazeFlash:0, diffT:0,   // Round17：主題色/朝向角/擦身閃光/難度時鐘
+  themeCols:['#7dffa0'], faceAng:-Math.PI/2, grazeFlash:0, diffT:0, tailPts:null,   // Round17：主題色/朝向角/擦身閃光/難度時鐘＋Round18：尾巴鏈
   readyGo:false, readyAuto:0, tutOpen:false, tutInit:false,           // Round17：ready畫面/教學狀態
   fullRun:false,        // Round15：從第 1 關開跑＝完整紀錄場（繼續関不進排行榜）
   lastReward:0,         // 上次通關獎勵
@@ -307,6 +307,7 @@ function resetGame(){
   G.stagePhase='calm'; G.stageIdx=0; G.curStage=null; G.calmTimer=8; G.introTimer=0; G.activeTimer=0; G.clearTimer=0;
   G.stagesCleared=0; G.loopN=0; G.lastReward=0; G.practice=false; G.fullRun=false;
   G.diffT=0; G.themeCols=['#7dffa0']; G.faceAng=-Math.PI/2; G.grazeFlash=0;
+  G.tailPts=null;   // Round18：新局重建尾巴鏈
   G.readyGo=false; G.readyAuto=0;
   G.buttons.length=0;
   G.wells=[]; G.wellTimer=5;
@@ -757,6 +758,36 @@ function update(dt){
   // Round17：朝向角平滑跟隨移動方向（變色龍的頭和眼往哪看）
   const _sp=Math.hypot(p.vx,p.vy);
   if(_sp>20){ const _ta=Math.atan2(p.vy,p.vx); let _da=_ta-G.faceAng; while(_da>Math.PI)_da-=6.28318; while(_da<-Math.PI)_da+=6.28318; G.faceAng+=_da*Math.min(1,10*dt); }
+  // Round18：尾巴鏈物理 — verlet跟隨鏈＋慣性甩動＋靜止時輕柔搖曳（尾巴隨動作自由晃蕩）
+  {
+    const r=CFG.playerR*G.playerScale, n=8, seg=r*0.48;   // Round18b：加長增加存在感
+    const ax=p.x-Math.cos(G.faceAng)*r*0.62, ay=p.y-Math.sin(G.faceAng)*r*0.62;
+    if(!G.tailPts||G.tailPts.length!==n||Math.hypot(G.tailPts[0].x-ax,G.tailPts[0].y-ay)>r*12){
+      G.tailPts=[];
+      for(let i=0;i<n;i++){const qx=ax-Math.cos(G.faceAng)*seg*i,qy=ay-Math.sin(G.faceAng)*seg*i;G.tailPts.push({x:qx,y:qy,ox:qx,oy:qy});}
+    }
+    const T=G.tailPts;
+    T[0].x=ax; T[0].y=ay; T[0].ox=ax; T[0].oy=ay;
+    const spd2=Math.hypot(p.vx,p.vy);
+    const idle=Math.max(0,1-spd2/230);          // 速度慢→idle高→搖曳明顯；全速移動→純慣性甩動
+    const damp=Math.pow(0.88,dt*60);            // frame-rate-independent damping
+    for(let i=1;i<n;i++){
+      const pt=T[i],prev=T[i-1];
+      const vx=(pt.x-pt.ox)*damp, vy=(pt.y-pt.oy)*damp;
+      pt.ox=pt.x; pt.oy=pt.y;
+      let dx=pt.x-prev.x, dy=pt.y-prev.y; const dd=Math.hypot(dx,dy)||1;
+      const sw=Math.sin(G.t*2.6-i*0.85)*r*(0.10+0.22*idle)*(i/(n-1));   // Round18b：行波baseline恒有＋靜止放大→移動中也在蕩
+      pt.x+=vx+(-dy/dd)*sw; pt.y+=vy+(dx/dd)*sw;
+    }
+    for(let k=0;k<3;k++){                        // 距離約束×3 pass：鏈長固定、根錨定身体
+      for(let i=1;i<n;i++){
+        const a=T[i-1],b=T[i];
+        const dx=b.x-a.x, dy=b.y-a.y; const d=Math.hypot(dx,dy)||0.0001;
+        const f=(d-seg)/d;
+        b.x-=dx*f; b.y-=dy*f;
+      }
+    }
+  }
 
   // Round2：重力井 — 生成 + 吸/推玩家 + 老化
   // Round9：倒數/慶祝時不生成也不拉扯 → 開場那 2 秒不會先把人吸歪
@@ -905,16 +936,38 @@ function drawChameleon(x,y,r,col){
   const ca=Math.cos(ang), sa=Math.sin(ang);
   const fl=G.grazeFlash>0?Math.min(1,G.grazeFlash/0.12):0;
   const perf=G.perfFlash>0;
+  // Round18：物理尾巴鏈 — 只在實際遊玩且錨定在真實玩家上时用链；選單圖示/死亡畫面用捲曲休息pose
+  const liveTail=(G.mode==='play'&&G.tailPts&&G.tailPts.length>=7&&Math.hypot(x-G.player.x,y-G.player.y)<3);
+  if(liveTail){
+    ctx.save();
+    ctx.lineCap='round'; ctx.lineJoin='round';
+    const T=G.tailPts,nT=T.length;
+    const gd=ctx.createLinearGradient(T[0].x,T[0].y,T[nT-1].x,T[nT-1].y);
+    const gdist=Math.hypot(T[nT-1].x-T[0].x,T[nT-1].y-T[0].y);
+    if(gdist<2){ ctx.strokeStyle=col; }
+    else{ const rgb=hexRgb(col); gd.addColorStop(0,'rgba('+rgb+',0.95)'); gd.addColorStop(1,'rgba('+rgb+',0.22)'); ctx.strokeStyle=gd; }   // Round18b：根實尾淡＝動感拖曳感
+    for(let i=0;i<nT-1;i++){
+      const a=T[i],b=T[i+1];
+      ctx.lineWidth=Math.max(1,r*(0.40-0.30*(i/Math.max(1,nT-2))));   // 根粗尾細錐度（加大對比）
+      ctx.beginPath();
+      if(i===0){ ctx.moveTo(a.x,a.y); ctx.lineTo((a.x+b.x)/2,(a.y+b.y)/2); }
+      else{ const pa=T[i-1]; ctx.moveTo((pa.x+a.x)/2,(pa.y+a.y)/2); ctx.quadraticCurveTo(a.x,a.y,(a.x+b.x)/2,(a.y+b.y)/2); }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
   ctx.save();
   ctx.translate(x,y); ctx.rotate(ang);
-  // 捲尾巴（後方=-x）：勾狀捲曲，缓慢呼吸
-  const tc=0.85+0.15*Math.sin(G.t*2.4);
-  ctx.strokeStyle=col; ctx.lineWidth=r*0.34; ctx.lineCap='round';
-  ctx.beginPath();
-  ctx.moveTo(-r*0.7,0);
-  ctx.quadraticCurveTo(-r*1.7,-r*0.15*tc,-r*2.05,-r*0.85*tc);
-  ctx.quadraticCurveTo(-r*2.3,-r*1.5*tc,-r*1.55,-r*1.5*tc);
-  ctx.stroke();
+  if(!liveTail){
+    // 捲尾巴（休息pose）：勾狀捲曲，缓慢呼吸
+    const tc=0.85+0.15*Math.sin(G.t*2.4);
+    ctx.strokeStyle=col; ctx.lineWidth=r*0.34; ctx.lineCap='round';
+    ctx.beginPath();
+    ctx.moveTo(-r*0.7,0);
+    ctx.quadraticCurveTo(-r*1.7,-r*0.15*tc,-r*2.05,-r*0.85*tc);
+    ctx.quadraticCurveTo(-r*2.3,-r*1.5*tc,-r*1.55,-r*1.5*tc);
+    ctx.stroke();
+  }
   // 身体：順朝向拉長橢圓＋背部高光
   ctx.shadowBlur=16; ctx.shadowColor=col;
   ctx.fillStyle=fl>0?'#ffffff':col;
