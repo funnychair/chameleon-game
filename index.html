@@ -2,14 +2,15 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>變色龍 · CHAMELEON</title>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html,body { height:100%; background:#06040f; overflow:hidden; touch-action:none;
+    overscroll-behavior:none; -webkit-user-select:none; user-select:none;
     font-family:-apple-system,"PingFang TC","Noto Sans TC",sans-serif; }
   #wrap { height:100%; display:flex; align-items:center; justify-content:center; }
-  canvas { display:block; background:#06040f; }
+  canvas { display:block; background:#06040f; -webkit-touch-callout:none; }
 </style>
 </head>
 <body>
@@ -41,7 +42,7 @@ function resize(){
   canvas.style.width = W+'px'; canvas.style.height = H+'px';
   ctx.setTransform(DPR,0,0,DPR,0,0);
 }
-window.addEventListener('resize', resize); resize();
+window.addEventListener('resize', ()=>{readSafe();resize();}); resize();   // Round19：旋转屏幕重读安全区
 
 /* ---------------- Audio ---------------- */
 let AC=null;
@@ -308,6 +309,7 @@ function resetGame(){
   G.stagesCleared=0; G.loopN=0; G.lastReward=0; G.practice=false; G.fullRun=false;
   G.diffT=0; G.themeCols=['#7dffa0']; G.faceAng=-Math.PI/2; G.grazeFlash=0;
   G.tailPts=null; G.tailSettle=0;   // Round18：新局重建尾巴鏈＋settle計時
+  STICK.on=false; STICK.id=null; STICK.mag=0; STICK.dx=0; STICK.dy=0;   // Round19：清摇杆状态
   G.readyGo=false; G.readyAuto=0;
   G.buttons.length=0;
   G.wells=[]; G.wellTimer=5;
@@ -321,10 +323,54 @@ function resetGame(){
 }
 
 /* ---------------- 输入 ---------------- */
+/* ---------------- Round19：行動觸控支援 — 虛擬摇杆＋safe-area劉海＋手勢防護＋震動 ---------------- */
+// 虚拟摇杆：触点即摇杆原点，相对拖曳＝方向×类比重力门（手指永不挡住角色移动路径）
+const STICK={on:false,id:null,ox:0,oy:0,x:0,y:0,mag:0,dx:0,dy:0};
+const STICK_DEAD=12, STICK_REACH=58;
+let SAFE={t:0,r:0,b:0,l:0};   // 瀏海/圓角/手勢條安全區（env(safe-area-inset-*)探測）
+let _safeEl=null;
+function readSafe(){
+  try{
+    if(!_safeEl){
+      _safeEl=document.createElement('div');
+      _safeEl.style.cssText='position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;padding-top:env(safe-area-inset-top);padding-right:env(safe-area-inset-right);padding-bottom:env(safe-area-inset-bottom);padding-left:env(safe-area-inset-left);';
+      document.body.appendChild(_safeEl);
+    }
+    const cs=getComputedStyle(_safeEl);
+    SAFE={t:parseFloat(cs.paddingTop)||0,r:parseFloat(cs.paddingRight)||0,b:parseFloat(cs.paddingBottom)||0,l:parseFloat(cs.paddingLeft)||0};
+  }catch(e){ SAFE={t:0,r:0,b:0,l:0}; }
+}
+readSafe();
+function buzz(ms){ try{ if(navigator.vibrate) navigator.vibrate(ms); }catch(e){} }   // Android觸覺反饋；iOS自動跳過
+// iOS双指縮放／Android長按選單防護
+window.addEventListener('gesturestart',e=>e.preventDefault());
+window.addEventListener('gesturechange',e=>e.preventDefault());
+canvas.addEventListener('contextmenu',e=>e.preventDefault());
+
 function setTarget(x,y){ G.input.tx=x; G.input.ty=y; }
 canvas.addEventListener('mousemove',e=>setTarget(e.clientX,e.clientY));
-canvas.addEventListener('touchstart',e=>{initAudio();e.preventDefault();if(G.mode==='play'&&G.stagePhase==='ready'){G.readyGo=true;return;}const t=e.touches[0];setTarget(t.clientX,t.clientY);},{passive:false});
-canvas.addEventListener('touchmove',e=>{e.preventDefault();const t=e.touches[0];setTarget(t.clientX,t.clientY);},{passive:false});
+canvas.addEventListener('touchstart',e=>{initAudio();e.preventDefault();
+  const t=e.changedTouches[0]; if(!t)return;
+  // ready畫面：點按＝開關（Round17行為保留，优先於摇杆）
+  if(G.mode==='play'&&G.stagePhase==='ready'){G.readyGo=true;return;}
+  // 非遊玩模式：touchend路由tapScreen（按鈕/教學邏輯不變）
+  if(G.mode!=='play')return;
+  // 遊玩中靜音熱区（右上角，Thumb加大半徑34）
+  const mx=W-SAFE.r-24, my=SAFE.t+28;
+  if(Math.hypot(t.clientX-mx,t.clientY-my)<34){MUS.toggleMute();buzz(12);return;}
+  // 觸点生成虚拟摇杆（多點触只追蹤第一支手指）
+  if(STICK.id===null){STICK.id=t.identifier;STICK.on=true;STICK.ox=t.clientX;STICK.oy=t.clientY;STICK.x=t.clientX;STICK.y=t.clientY;STICK.mag=0;STICK.dx=0;STICK.dy=0;}
+},{passive:false});
+canvas.addEventListener('touchmove',e=>{e.preventDefault();
+  for(const t of e.changedTouches){
+    if(STICK.on&&t.identifier===STICK.id){
+      STICK.x=t.clientX;STICK.y=t.clientY;
+      const dx=t.clientX-STICK.ox, dy=t.clientY-STICK.oy, d=Math.hypot(dx,dy);
+      if(d<=STICK_DEAD){STICK.mag=0;STICK.dx=0;STICK.dy=0;}
+      else{const m=Math.min(1,(d-STICK_DEAD)/(STICK_REACH-STICK_DEAD));STICK.mag=m;STICK.dx=dx/d*m;STICK.dy=dy/d*m;}   // 方向×類比节流：微推慢走、全推全速
+    }
+  }
+},{passive:false});
 window.addEventListener('keydown',e=>{ initAudio(); G.input.keys[e.key.toLowerCase()]=true;
   if(e.key.toLowerCase()==='m'&&!e.repeat)MUS.toggleMute();   // Round16：M＝靜音切換（全域，含遊戲中）
   if(e.key==='Enter'||e.key===' '){
@@ -354,10 +400,18 @@ function tapScreen(x,y){
 }
 canvas.addEventListener('mousedown',e=>{
   if(G.mode==='play'&&G.stagePhase==='ready'){ G.readyGo=true; return; }   // Round17：ready畫面点击＝開關
-  if(G.mode==='play'&&Math.hypot(e.clientX-(W-24),e.clientY-28)<22){ MUS.toggleMute(); return; }   // Round16：遊玩中右上靜音熱區
+  if(G.mode==='play'&&Math.hypot(e.clientX-(W-SAFE.r-24),e.clientY-(SAFE.t+28))<26){ MUS.toggleMute(); return; }   // Round16/19：右上靜音熱區（安全區對齊＋加大）
   if(G.mode!=='play')tapScreen(e.clientX,e.clientY);
 });
-canvas.addEventListener('touchend',e=>{ if(G.mode!=='play'){ const t=e.changedTouches[0]; if(t)tapScreen(t.clientX,t.clientY); } });
+function endTouch(e){
+  e.preventDefault();
+  for(const t of e.changedTouches){
+    if(t.identifier===STICK.id){STICK.on=false;STICK.id=null;STICK.mag=0;STICK.dx=0;STICK.dy=0;}
+  }
+  if(G.mode!=='play'){ const t=e.changedTouches[0]; if(t)tapScreen(t.clientX,t.clientY); }
+}
+canvas.addEventListener('touchend',endTouch,{passive:false});
+canvas.addEventListener('touchcancel',endTouch,{passive:false});   // Android來電/系統手勢不殘留卡住的摇杆
 
 function startGame(fromStage){
   initAudio(); resetGame();
@@ -539,6 +593,7 @@ function spawnWave(){
 // Round12：把「集滿 12 格」的爆發抽出來，擦身與極近擦身共用
 function triggerBurst(){
   G.grazeCharge=0; G.grazeBurst=CFG.grazeDur; G.score+=60;
+  buzz(25);   // Round19：拟态爆发震动反馈
   popup(G.player.x, G.player.y-34, L('擬態爆發！','MIMIC BURST!'), '#5edfff');
   burst(G.player.x,G.player.y,40,'#5edfff',300,0.9);
   G.flash=0.35; G.flashColor='#5edfff'; G.shake=5;
@@ -733,6 +788,13 @@ function update(dt){
   if(G.inputInvertX)tvx=-tvx;
   if(G.inputInvertY)tvy=-tvy;
   if(tvx||tvy){ const d=Math.hypot(tvx,tvy)||1; tvx=tvx/d*CFG.maxSpeed; tvy=tvy/d*CFG.maxSpeed; G.input.tx=null; }
+  else if(STICK.on&&STICK.mag>0){
+    // Round19：虚拟摇杆＝直接类比速度（反向规则同样适用，与键盘一致）
+    let sx=STICK.dx*CFG.maxSpeed, sy=STICK.dy*CFG.maxSpeed;
+    if(G.inputInvertX)sx=-sx;
+    if(G.inputInvertY)sy=-sy;
+    tvx=sx; tvy=sy;
+  }
   else if(G.input.tx!=null){
     let dx=G.input.tx-p.x, dy=G.input.ty-p.y;
     if(G.inputInvertX)dx=-dx;
@@ -924,6 +986,7 @@ function bulletTip(b){
 }
 function die(killer){
   G.mode='dead'; SFX.hit();
+  STICK.on=false; STICK.id=null; STICK.mag=0; buzz(90);   // Round19：清摇杆＋死亡震动反馈
   MUS.sting();   // Round16：死亡 sting（下行小調＋低頻重擊＋crash）
   G.deathFreeze=0.95;                        // Round8：先凝滯看死因，再彈結算
   const kvx = killer ? (killer.vx||killer.baseVx||0) : 0;
@@ -1041,6 +1104,25 @@ function drawChameleon(x,y,r,col){
   ctx.restore();
 }
 
+/* ---------------- Round19：虚拟摇杆绘制（底盘环＋主题色旋钮）---------------- */
+function drawStick(){
+  if(!STICK.on)return;
+  ctx.save();
+  const tc=(G.themeCols&&G.themeCols.length)?G.themeCols[0]:'#7dffa0';
+  ctx.globalAlpha=0.14; ctx.fillStyle='#ffffff';
+  ctx.beginPath(); ctx.arc(STICK.ox,STICK.oy,STICK_REACH,0,6.28); ctx.fill();
+  ctx.globalAlpha=0.40; ctx.strokeStyle=tc; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.arc(STICK.ox,STICK.oy,STICK_REACH,0,6.28); ctx.stroke();
+  let kdx=STICK.x-STICK.ox,kdy=STICK.y-STICK.oy; const kd=Math.hypot(kdx,kdy);
+  if(kd>STICK_REACH){kdx=kdx/kd*STICK_REACH;kdy=kdy/kd*STICK_REACH;}
+  const kx=STICK.ox+kdx, ky=STICK.oy+kdy;
+  ctx.globalAlpha=0.55; ctx.fillStyle=tc;
+  ctx.beginPath(); ctx.arc(kx,ky,24,0,6.28); ctx.fill();
+  ctx.globalAlpha=0.9; ctx.fillStyle='#ffffff';
+  ctx.beginPath(); ctx.arc(kx,ky,8,0,6.28); ctx.fill();
+  ctx.restore();
+}
+
 /* ---------------- 渲染 ---------------- */
 function render(){
   G.buttons.length=0;     // Round7：熱區每帧重建，避免選單按鈕在遊戲中殘留
@@ -1124,6 +1206,7 @@ function render(){
   const trgb=hexRgb(themeC);
   for(const t of G.player.trail){ if(t.life<=0)continue; const a=t.life/0.3; ctx.fillStyle=`rgba(${trgb},${(a*0.32).toFixed(3)})`; ctx.beginPath(); ctx.arc(t.x,t.y,pr*a,0,6.28); ctx.fill(); }
   drawChameleon(p.x,p.y,pr,themeC);
+  drawStick();   // Round19：摇杆视觉反馈（只在触摸中显示）
 
   // Round12：兩圈技巧目標 — 外圈金虛線＝擦身帶，內圈細金環＝極近帶（貼進內圈＝蓄能×2）
   if(G.mode==='play' && G.stagePhase==='active'){
@@ -1315,11 +1398,11 @@ function drawStageOverlay(){
 function drawHUD(){
   // 分數 + 存活 + 通過關數
   ctx.fillStyle='#fff'; ctx.font='bold 26px sans-serif'; ctx.textAlign='left';
-  ctx.fillText(Math.floor(G.score), 20, 40);
+  ctx.fillText(Math.floor(G.score), 20, 40+SAFE.t);
   ctx.font='12px sans-serif'; ctx.fillStyle='rgba(255,255,255,0.5)';
-  ctx.fillText(L('存活 '+G.t.toFixed(1)+'s · 關卡 '+G.stagesCleared, 'ALIVE '+G.t.toFixed(1)+'s · STAGE '+G.stagesCleared), 20, 58);
-  ctx.fillText(L('最佳 '+G.bestTime.toFixed(1)+'s · '+G.bestStages+' 關', 'BEST '+G.bestTime.toFixed(1)+'s · '+G.bestStages+' STAGES'), 20, 74);
-  if(G.practice){ ctx.fillStyle='rgba(94,255,200,0.9)'; ctx.font='bold 12px sans-serif'; ctx.fillText(L('練習模式','PRACTICE MODE'), 20, 106); }
+  ctx.fillText(L('存活 '+G.t.toFixed(1)+'s · 關卡 '+G.stagesCleared, 'ALIVE '+G.t.toFixed(1)+'s · STAGE '+G.stagesCleared), 20, 58+SAFE.t);
+  ctx.fillText(L('最佳 '+G.bestTime.toFixed(1)+'s · '+G.bestStages+' 關', 'BEST '+G.bestTime.toFixed(1)+'s · '+G.bestStages+' STAGES'), 20, 74+SAFE.t);
+  if(G.practice){ ctx.fillStyle='rgba(94,255,200,0.9)'; ctx.font='bold 12px sans-serif'; ctx.fillText(L('練習模式','PRACTICE MODE'), 20, 106+SAFE.t); }
   // Round10：關卡進行中改顯示「本關擦身 / S 門檻」，顏色即時反映目前評價（白→A藍→S金）
   let grazeTxt, grazeCol;
   if(G.stagePhase==='active' && G.curStage){
@@ -1336,7 +1419,7 @@ function drawHUD(){
   }
   if(G.grazeBurst>0){ grazeCol='#5edfff'; grazeTxt=L('擬態爆發中！','MIMIC BURST ACTIVE!'); }
   ctx.fillStyle=grazeCol; ctx.font='bold 12px sans-serif';
-  ctx.fillText(grazeTxt, 20, 90);
+  ctx.fillText(grazeTxt, 20, 90+SAFE.t);
 
   // 關卡狀態（頂部中央）— 只在遊玩中畫，死亡結算不疊字
   ctx.textAlign='center';
@@ -1344,21 +1427,21 @@ function drawHUD(){
   if(G.stagePhase==='calm'){
     const nx=STAGES[G.stageIdx % STAGES.length];
     ctx.fillStyle='rgba(255,255,255,0.55)'; ctx.font='12px sans-serif';
-    ctx.fillText((LANG==='en'?'NEXT ':'下一關 ')+'★'.repeat(nx.stars)+sName(nx)+' · '+Math.ceil(G.calmTimer)+'s', W/2, 28);
+    ctx.fillText((LANG==='en'?'NEXT ':'下一關 ')+'★'.repeat(nx.stars)+sName(nx)+' · '+Math.ceil(G.calmTimer)+'s', W/2, 28+SAFE.t);
   } else if(G.stagePhase==='active'&&G.curStage){
     const st=G.curStage;
     const sp=G.sprintP||0;
     const pw=180, ph=6;
-    ctx.fillStyle='rgba(255,255,255,0.12)'; ctx.fillRect(W/2-pw/2, 30, pw, ph);
+    ctx.fillStyle='rgba(255,255,255,0.12)'; ctx.fillRect(W/2-pw/2, 30+SAFE.t, pw, ph);
     const pp=Math.max(0,Math.min(1,G.activeTimer/st.dur));
     ctx.fillStyle=sp>0?'#ff5e8a':(st.stars>=4?'#ff5e8a':'#ffd24a');
-    ctx.fillRect(W/2-pw/2, 30, pw*(1-pp), ph);
+    ctx.fillRect(W/2-pw/2, 30+SAFE.t, pw*(1-pp), ph);
     ctx.fillStyle='#fff'; ctx.font='bold 13px sans-serif';
     const stLine = sp>0 ? ('★'.repeat(st.stars)+' '+sName(st)+' · '+L('最後衝刺 ','FINAL SPRINT ')+G.activeTimer.toFixed(1)+'s')
                         : ('★'.repeat(st.stars)+' '+sName(st)+' · '+L('撐住 ','SURVIVE ')+Math.ceil(G.activeTimer)+'s');
-    ctx.fillText(stLine, W/2, 24);
+    ctx.fillText(stLine, W/2, 24+SAFE.t);
     ctx.fillStyle=sp>0?'#ff5e8a':(st.stars>=4?'#ff5e8a':'#ffd24a'); ctx.font='bold 12px sans-serif';
-    ctx.fillText('▌'+sName(st)+'▐', W/2, H-16);
+    ctx.fillText('▌'+sName(st)+'▐', W/2, H-SAFE.b-16);
     // Round13：衝刺時畫面邊緣紅脈動（心跳視覺），越接近通關越明顯
     if(sp>0){
       ctx.save();
@@ -1374,7 +1457,7 @@ function drawHUD(){
       ctx.globalAlpha=blink;
       ctx.fillStyle='#ff5e8a'; ctx.font='bold 15px sans-serif'; ctx.textAlign='center';
       const ax=(G.inputInvertX?(LANG==='en'?'↔ INVERTED X':'↔反向X'):'')+(G.inputInvertX&&G.inputInvertY?(LANG==='en'?' + ':'＋'):'')+(G.inputInvertY?(LANG==='en'?'↕ INVERTED Y':'↕反向Y'):'');
-      ctx.fillText('⚠ '+ax+' ⚠', W/2, 52);
+      ctx.fillText('⚠ '+ax+' ⚠', W/2, 52+SAFE.t);
       ctx.restore();
     }
   }
@@ -1384,7 +1467,7 @@ function drawHUD(){
   if(G.mode==='play'){
     ctx.save();
     ctx.globalAlpha=0.45; ctx.font='15px sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
-    ctx.fillText(MUS_MUTED?'🔇':'🔊', W-24, 28);
+    ctx.fillText(MUS_MUTED?'🔇':'🔊', W-SAFE.r-24, SAFE.t+28);
     ctx.restore();
   }
 }
@@ -1416,24 +1499,24 @@ function drawMenu(){
   ctx.save();
   ctx.font='14px sans-serif'; ctx.textAlign='right'; ctx.textBaseline='middle';
   ctx.fillStyle=MUS_MUTED?'rgba(255,255,255,0.4)':'rgba(255,255,255,0.75)';
-  ctx.fillText(MUS_MUTED?L('🔇 音效：關','🔇 SOUND: OFF'):L('🔊 音效：開','🔊 SOUND: ON'), W-18, 28);
+  ctx.fillText(MUS_MUTED?L('🔇 音效：關','🔇 SOUND: OFF'):L('🔊 音效：開','🔊 SOUND: ON'), W-SAFE.r-18, SAFE.t+28);
   ctx.restore();
-  G.buttons.push({x:W-120,y:12,w:108,h:32,action:()=>MUS.toggleMute()});
+  G.buttons.push({x:W-SAFE.r-128,y:SAFE.t+6,w:128,h:44,action:()=>MUS.toggleMute()});   // Round19：hot zone加大
   // Round17：語言切換（左上）＋說明重溫（右上音效下方）
   ctx.save();
   ctx.font='bold 12px sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
   ctx.fillStyle='rgba(255,255,255,0.07)'; ctx.strokeStyle='rgba(255,255,255,0.3)'; ctx.lineWidth=1;
-  rrect(16,14,72,28,9); ctx.fill(); ctx.stroke();
+  rrect(SAFE.l+16,SAFE.t+14,72,32,9); ctx.fill(); ctx.stroke();
   ctx.fillStyle='rgba(255,255,255,0.85)';
-  ctx.fillText(LANG==='en'?'EN → 中文':'中文 → EN', 52, 28);
+  ctx.fillText(LANG==='en'?'EN → 中文':'中文 → EN', SAFE.l+52, SAFE.t+30);
   ctx.restore();
-  G.buttons.push({x:16,y:14,w:72,h:28,action:()=>{ setLang(LANG==='en'?'zh':'en'); }});
+  G.buttons.push({x:SAFE.l+8,y:SAFE.t+8,w:88,h:44,action:()=>{ setLang(LANG==='en'?'zh':'en'); }});   // Round19：invisible target加大
   ctx.save();
   ctx.font='12px sans-serif'; ctx.textAlign='right'; ctx.textBaseline='middle';
   ctx.fillStyle='rgba(255,255,255,0.5)';
-  ctx.fillText('❓ '+L('玩法說明','HOW TO PLAY'), W-18, 62);
+  ctx.fillText('❓ '+L('玩法說明','HOW TO PLAY'), W-SAFE.r-18, SAFE.t+62);
   ctx.restore();
-  G.buttons.push({x:W-130,y:48,w:118,h:28,action:()=>{ G.tutOpen=true; }});
+  G.buttons.push({x:W-SAFE.r-138,y:SAFE.t+46,w:138,h:40,action:()=>{ G.tutOpen=true; }});   // Round19：加大
   ctx.textAlign='center';
   ctx.fillStyle='#c07dff'; ctx.shadowBlur=30; ctx.shadowColor='#c07dff';
   ctx.font='bold 52px sans-serif';
@@ -1528,7 +1611,7 @@ function drawDead(){
     drawButton(W/2, H/2+128, bw, 40, L('再試一次','TRY AGAIN'), true, ()=>startGame(0), L('從第 1 關','FROM STAGE 1'));
   }
   // Round11：回選單看徽章牆（不必重新整理）
-  drawButton(W-58, 30, 84, 30, L('選單','MENU'), false, ()=>{ G.mode='menu'; G.deathFreeze=0; });
+  drawButton(W-SAFE.r-58, 30+SAFE.t, 96, 38, L('選單','MENU'), false, ()=>{ G.mode='menu'; G.deathFreeze=0; });   // Round19：安全區＋加大
 }
 
 /* Round8：死因特寫 — 紅色圈出兇手、虛線標出它從哪來，0.95 秒後才彈結算 */
@@ -1648,7 +1731,7 @@ function drawTutorial(){
   ctx.textAlign='center';
   ctx.fillStyle='#c07dff'; ctx.shadowBlur=22; ctx.shadowColor='#c07dff';
   ctx.font='bold 26px sans-serif';
-  ctx.fillText(L('玩法說明','HOW TO PLAY'), W/2, 46);
+  ctx.fillText(L('玩法說明','HOW TO PLAY'), W/2, 46+SAFE.t);
   ctx.shadowBlur=0;
   const wide=W>=700;
   const cards=[
@@ -1698,10 +1781,10 @@ function drawTutorial(){
   }
   const pa=0.6+0.4*Math.sin(performance.now()/300);
   ctx.globalAlpha=pa; ctx.fillStyle='#ffd24a'; ctx.font='bold 17px sans-serif';
-  ctx.fillText(L('點一下開始','TAP ANYWHERE TO BEGIN'), W/2, H-84);
+  ctx.fillText(L('點一下開始','TAP ANYWHERE TO BEGIN'), W/2, H-SAFE.b-84);
   ctx.globalAlpha=1;
   ctx.fillStyle='rgba(255,255,255,0.35)'; ctx.font='11px sans-serif';
-  ctx.fillText(L('只顯示這一次 · 之後可從選單 ❓ 重溫','SHOWN ONCE ONLY · REOPEN VIA ❓ ON THE MENU'), W/2, H-58);
+  ctx.fillText(L('只顯示這一次 · 之後可從選單 ❓ 重溫','SHOWN ONCE ONLY · REOPEN VIA ❓ ON THE MENU'), W/2, H-SAFE.b-58);
   G.buttons.push({x:0,y:0,w:W,h:H,action:closeTut});
   ctx.restore();
 }
