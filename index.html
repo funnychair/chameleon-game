@@ -376,7 +376,7 @@ window.addEventListener('keydown',e=>{ initAudio(); G.input.keys[e.key.toLowerCa
   if(e.key==='Enter'||e.key===' '){
     if(G.mode==='menu'){ if(G.tutOpen)closeTut(); else startGame(0); }   // Round17：教學開著時 Enter/空白＝關閉教學
     else if(G.mode==='play'&&G.stagePhase==='ready')G.readyGo=true;        // Round17：ready畫面 Enter/空白＝開關
-    else if(G.mode==='dead'){ if(!G.practice&&G.stageIdx>0)continueRun(G.stageIdx); else startGame(0); }   // Round15：Enter＝主按鈕（繼續該關）
+    else if(G.mode==='dead'){ if(G.practice){startGame(Math.max(0,G.stageIdx));} else {if(G.stageIdx>0)continueRun(G.stageIdx); else startGame(0);} }   // Round20：練習中Enter＝重試同關（與R一致），不再bounce回第1關
   }
   if(e.key==='Escape'&&G.mode==='badges'){ G.mode='menu'; }
   if((e.key==='r'||e.key==='R')&&G.mode==='dead'){   // Round15：R＝繼續（正常場）／重練（練習場）
@@ -395,7 +395,7 @@ function tapScreen(x,y){
   const b=buttonAt(x,y);
   if(b){ b.action(); return; }
   if(G.mode==='badges')return;               // Round11：徽章牆點空白不開場，避免誤觸
-  if(G.mode==='dead'&&!G.practice&&G.stageIdx>0){ continueRun(G.stageIdx); return; }   // Round15：死亡點空白＝繼續該關
+  if(G.mode==='dead'){ if(!G.practice&&G.stageIdx>0){continueRun(G.stageIdx);return;} if(G.practice&&G.stageIdx>0){startGame(G.stageIdx);return;} }   // Round20：空白點＝依模式繼續/重試該關
   startGame(0);                              // 點空白處＝從第 1 關開始（沿用舊版行為）
 }
 canvas.addEventListener('mousedown',e=>{
@@ -424,7 +424,7 @@ function startGame(fromStage){
     G.stagesCleared=fromStage;
     // Round10：練習＝實戰條件 — 用真實跑到該關的時間（含前面的倒數/慶祝）对齐彈速與密度
     const _pd=STAGES.slice(0,fromStage).reduce((a,s)=>a+s.dur,0);
-    G.diffT=_pd; G.t=_pd;   // Round17：難度時鐘對齊 — 實跑在第N關的diffT恆等於Σ前面dur
+    G.diffT=_pd; G.t=0;   // Round20：顯示時鐘歸零（ALIVE從0起算），難度時鐘diffT仍對齊Σ前段dur
     G.milestonesHit=MILESTONES.filter(m=>m<=G.t);
   }
   // Round9：一氣呵成 — 開場不再有 8 秒空白暖場，一進場就是關卡倒數
@@ -442,7 +442,7 @@ function continueRun(idx){
   G.stageIdx=idx;
   G.stagesCleared=idx;
   const _pd=STAGES.slice(0,idx).reduce((a,s)=>a+s.dur,0);
-  G.diffT=_pd; G.t=_pd;   // Round17：同上（繼續場）
+  G.diffT=_pd; G.t=0;   // Round20：同上（繼續場）— 顯示時鐘歸零
   G.milestonesHit=MILESTONES.filter(m=>m<=G.t);
   G.stagePhase='intro'; G.introTimer=CFG.introTime;
   G.curStage=STAGES[G.stageIdx % STAGES.length];
@@ -673,6 +673,8 @@ function updateStage(dt){
     G.introTimer-=dt;
     if(G.introTimer<=0){
       G.stagePhase='active'; G.activeTimer=G.curStage.dur;
+      // Round20：每關開始角色重置到中央、速度歸零、清拖尾（測玩回饋②：不再貼邊/被裁/壓在HUD下）
+      {const _cp=G.player;_cp.x=W/2;_cp.y=H/2;_cp.vx=0;_cp.vy=0;_cp.trail.length=0;}
       MUS.setPhase('stage');   // Round16：關卡 BGM 開始驅動（★難度越高越快、衝刺再加速）
       G.stageGraze=0;                    // Round10：每關重新算擦身（評價只看這一關）
       G.stagePerfect=0;                  // Round12：極近擦身也只看這一關
@@ -715,15 +717,16 @@ function updateStage(dt){
       G.stageIdx++;
       if(G.stageIdx % STAGES.length===0) G.loopN++;
       G.curStage=STAGES[G.stageIdx % STAGES.length];
-      // Round17：關卡間不自動開始 — 進入 ready 等待玩家输入（8秒自動當保底）
-      G.stagePhase='ready'; G.readyAuto=8; G.readyGo=false;
+      // Round20：進入 READY 無限等待（不再自動開始）；角色置中讓預覽與下關都從乾淨位置開始
+      G.stagePhase='ready'; G.readyGo=false;
+      {const _cp=G.player;_cp.x=W/2;_cp.y=H/2;_cp.vx=0;_cp.vy=0;_cp.trail.length=0;}
       G.bullets.length=0; G.pending.length=0;
       G.wells.length=0;
       MUS.setPhase('menu');   // 呼吸空間：氛圍垫，關卡強度下降
     }
   } else if(G.stagePhase==='ready'){
-    if(!G.readyGo) G.readyAuto-=dt;
-    if(G.readyGo || G.readyAuto<=0){
+    // Round20：TAP TO CONTINUE 無限等待 — 不再自動進關，完全依玩家節奏（測玩回饋①）
+    if(G.readyGo){
       G.readyGo=false;
       G.stagePhase='intro'; G.introTimer=CFG.introTime;
       G.bullets.length=0; G.pending.length=0;
@@ -814,7 +817,10 @@ function update(dt){
   p.vy += (tvy-p.vy)*Math.min(1,14*dt);
   const pr = CFG.playerR * G.playerScale;
   p.x += p.vx*dt; p.y += p.vy*dt;
-  p.x=Math.max(pr,Math.min(W-pr,p.x)); p.y=Math.max(pr,Math.min(H-pr,p.y));
+  // Round20b：遊樂場邊界避開瀏海/左側HUD文字塊(到graze線y≈90)/右上mute/底部規則條 — 角色頂到角落也不壓字
+  {const _mS=20+pr,_mT=SAFE.t+(G.practice?112:96)+pr,_mB=H-SAFE.b-32-pr;   // 練習模式左欄多一行PRACTICE標籤(y≈106)→再抬高16px
+   p.x=Math.max(_mS,Math.min(W-_mS,p.x));
+   p.y=(_mB>_mT)?Math.max(_mT,Math.min(_mB,p.y)):Math.max(pr,Math.min(H-pr,p.y));}
   p.trail.push({x:p.x,y:p.y,life:0.3}); if(p.trail.length>20)p.trail.shift();
   p.trail.forEach(t=>t.life-=dt);
   // Round17：朝向角平滑跟隨移動方向（變色龍的頭和眼往哪看）
@@ -1015,8 +1021,8 @@ function die(killer){
 /* ---------------- Round17：小變色龍绘制 ---------------- */
 function hexRgb(h){ const n=parseInt(h.slice(1),16); return ((n>>16)&255)+','+((n>>8)&255)+','+(n&255); }
 // 俯視小變色龍：捲尾呼吸動畫／雙眼各自追蹤本側最近威脅（變色龍招牌）／眨眼／擦身白金牌閃
-function drawChameleon(x,y,r,col){
-  const ang=G.faceAng||(-Math.PI/2);
+function drawChameleon(x,y,r,col,angOv){
+  const ang=(angOv!=null?angOv:(G.faceAng||(-Math.PI/2)));   // Round20：圖示用可傳固定朝向（尾巴收緊不壓標題字）
   const ca=Math.cos(ang), sa=Math.sin(ang);
   const fl=G.grazeFlash>0?Math.min(1,G.grazeFlash/0.12):0;
   const perf=G.perfFlash>0;
@@ -1327,8 +1333,8 @@ function drawStageOverlay(){
     ctx.shadowBlur=0;
     ctx.fillStyle='#fff'; ctx.font='bold 14px sans-serif';
     const cl=L('+'+G.lastReward+' 分 · 擦身 '+G.stageGraze+(G.stagePerfect>0?'（極近 '+G.stagePerfect+'）':'')+' · 通過 '+G.stagesCleared+' 關'+(G.loopN>0?' · LOOP '+G.loopN:''),
-      '+'+G.lastReward+' pts · GRAZE '+G.stageGraze+(G.stagePerfect>0?' (PERFECT '+G.stagePerfect+')':'')+' · STAGES '+G.stagesCleared+(G.loopN>0?' · LOOP '+G.loopN:''));
-    if(ctx.measureText(cl).width>W-24) ctx.font='bold 12px sans-serif';
+      '+'+G.lastReward+' pts · GRAZE '+G.stageGraze+(G.stagePerfect>0?' (PERFECT '+G.stagePerfect+')':'')+' · '+(G.stagesCleared===1?'STAGE ':'STAGES ')+G.stagesCleared+(G.loopN>0?' · LOOP '+G.loopN:''));
+    setFitFont(cl,W-32,14,'bold ');
     ctx.fillText(cl, W/2, H/2+16);
     // 差一點引擎：只差 1~2 次擦身就升級，或第一次拿到更好的徽章
     if(G.lastGradeNew){
@@ -1336,16 +1342,15 @@ function drawStageOverlay(){
       ctx.fillText(L('★ 新徽章：'+gm.letter+' 級','★ NEW BADGE: RANK '+gm.letter), W/2, H/2+42);
     } else if(G.lastGradeGap>0 && G.lastGradeGap<=2 && G.lastGrade<3){
       const nxt=GRADES[G.lastGrade+1];
-      ctx.fillStyle='rgba(255,210,74,0.9)'; ctx.font='bold 13px sans-serif';
-      ctx.fillText(L('差 '+G.lastGradeGap+' 次擦身就 '+nxt.letter+' 級','Just '+G.lastGradeGap+' more graze(s) for rank '+nxt.letter), W/2, H/2+42);
+      const _gg=L('差 '+G.lastGradeGap+' 次擦身就 '+nxt.letter+' 級','Just '+G.lastGradeGap+' more graze(s) for rank '+nxt.letter);
+      ctx.fillStyle='rgba(255,210,74,0.9)'; setFitFont(_gg,W-32,13,'bold ');
+      ctx.fillText(_gg, W/2, H/2+42);
     }
     // Round9：趁慶祝時先告訴你下一關要面對什麼（慶祝結束就直接開始，不給你空等）
     const nx=STAGES[(G.stageIdx+1)%STAGES.length];
     const nxNames=nx.rules.map(id=>{const m=MUTATIONS.find(x=>x.id===id);return m?mName(m):'';}).filter(Boolean).join(' · ');
     const nxl=L('下一關 '+'★'.repeat(nx.stars)+' '+sName(nx)+(nxNames?' · '+nxNames:''),'NEXT: '+'★'.repeat(nx.stars)+' '+sName(nx)+(nxNames?' · '+nxNames:''));
-    ctx.font='12px sans-serif';
-    if(ctx.measureText(nxl).width>W-24) ctx.font='10px sans-serif';
-    ctx.fillStyle='rgba(223,232,255,0.72)';
+    ctx.fillStyle='rgba(223,232,255,0.72)'; setFitFont(nxl,W-32,12);
     ctx.fillText(nxl, W/2, H/2+68);
     ctx.restore();
   }
@@ -1373,24 +1378,19 @@ function drawStageOverlay(){
       ctx.fillStyle=m.color; ctx.fillText(mName(m), cx0+w/2, H/2);
       cx0+=w+8;
     }
-    ctx.fillStyle='rgba(255,255,255,0.75)'; ctx.font='13px sans-serif';
-    ctx.fillText(L('撐住 '+st.dur+' 秒 · 獎勵 +'+st.reward+' 分','Survive '+st.dur+'s · Reward +'+st.reward+' pts'), W/2, H/2+26);
+    ctx.fillStyle='rgba(255,255,255,0.75)';
+    {const _ri=L('撐住 '+st.dur+' 秒 · 獎勵 +'+st.reward+' 分','Survive '+st.dur+'s · Reward +'+st.reward+' pts'); setFitFont(_ri,W-32,13); ctx.fillText(_ri, W/2, H/2+26);}
     const bg2=G.grades[G.stageIdx % STAGES.length]||0;
     if(bg2){
       ctx.fillStyle=GRADES[bg2].color; ctx.font='bold 12px sans-serif';
       ctx.fillText(L('你的最佳：','YOUR BEST: ')+GRADES[bg2].letter+(LANG==='en'?'':' 級'), W/2, H/2+48);
     }
     const pa=0.65+0.35*Math.sin(performance.now()/280);
-    ctx.globalAlpha=pa; ctx.fillStyle='#fff'; ctx.font='bold 20px sans-serif';
-    ctx.fillText(L('點擊 / Enter — 開始這一關','CLICK / ENTER — START STAGE'), W/2, H/2+96);
+    ctx.globalAlpha=pa; ctx.fillStyle='#fff';
+    {const _pt=L('點擊繼續','TAP TO CONTINUE'); setFitFont(_pt,W-48,20,'bold '); ctx.fillText(_pt, W/2, H/2+96);}
     ctx.globalAlpha=1;
-    if(!G.readyGo){
-      const bwid=200, frac=Math.max(0,Math.min(1,G.readyAuto/8));
-      ctx.fillStyle='rgba(255,255,255,0.12)'; ctx.fillRect(W/2-bwid/2, H/2+120, bwid, 5);
-      ctx.fillStyle='rgba(94,223,255,0.7)'; ctx.fillRect(W/2-bwid/2, H/2+120, bwid*frac, 5);
-      ctx.fillStyle='rgba(255,255,255,0.45)'; ctx.font='11px sans-serif';
-      ctx.fillText(L(Math.ceil(G.readyAuto)+' 秒後自動開始','auto-start in '+Math.ceil(G.readyAuto)+'s'), W/2, H/2+140);
-    }
+    {const _sub=L('不限時 · 等你準備好（Enter／空白鍵亦可）','No time limit — waits for you (Enter / Space work too)');
+     ctx.fillStyle='rgba(255,255,255,0.45)'; setFitFont(_sub,W-40,12); ctx.fillText(_sub, W/2, H/2+124);}
     ctx.restore();
   }
 }
@@ -1400,8 +1400,9 @@ function drawHUD(){
   ctx.fillStyle='#fff'; ctx.font='bold 26px sans-serif'; ctx.textAlign='left';
   ctx.fillText(Math.floor(G.score), 20, 40+SAFE.t);
   ctx.font='12px sans-serif'; ctx.fillStyle='rgba(255,255,255,0.5)';
-  ctx.fillText(L('存活 '+G.t.toFixed(1)+'s · 關卡 '+G.stagesCleared, 'ALIVE '+G.t.toFixed(1)+'s · STAGE '+G.stagesCleared), 20, 58+SAFE.t);
-  ctx.fillText(L('最佳 '+G.bestTime.toFixed(1)+'s · '+G.bestStages+' 關', 'BEST '+G.bestTime.toFixed(1)+'s · '+G.bestStages+' STAGES'), 20, 74+SAFE.t);
+  {const _sn=(G.stageIdx % STAGES.length)+1,_lp=G.loopN>0?(LANG==='en'?' · LOOP '+G.loopN:' · 第'+(G.loopN+1)+'輪'):'';
+   ctx.fillText(L('存活 '+G.t.toFixed(1)+'s · 關卡 '+_sn+'/'+STAGES.length+_lp,'ALIVE '+G.t.toFixed(1)+'s · STAGE '+_sn+'/'+STAGES.length+_lp), 20, 58+SAFE.t);}
+  {const _bs=L('最佳存活 '+G.bestTime.toFixed(1)+'s · 通過 '+G.bestStages+' 關','BEST SURVIVAL '+G.bestTime.toFixed(1)+'s · CLEARED '+G.bestStages); setFitFont(_bs,W-40,12); ctx.fillText(_bs,20,74+SAFE.t);}
   if(G.practice){ ctx.fillStyle='rgba(94,255,200,0.9)'; ctx.font='bold 12px sans-serif'; ctx.fillText(L('練習模式','PRACTICE MODE'), 20, 106+SAFE.t); }
   // Round10：關卡進行中改顯示「本關擦身 / S 門檻」，顏色即時反映目前評價（白→A藍→S金）
   let grazeTxt, grazeCol;
@@ -1418,7 +1419,7 @@ function drawHUD(){
       : '擦身 '+G.grazeTotal+(G.grazeChain>1?' ×'+G.grazeChain:'')+' · 蓄能 '+G.grazeCharge+'/'+CFG.grazeNeed+(G.grazePerfect>0?' · 極近 '+G.grazePerfect:'');
   }
   if(G.grazeBurst>0){ grazeCol='#5edfff'; grazeTxt=L('擬態爆發中！','MIMIC BURST ACTIVE!'); }
-  ctx.fillStyle=grazeCol; ctx.font='bold 12px sans-serif';
+  ctx.fillStyle=grazeCol; setFitFont(grazeTxt,W-40,12,'bold ');
   ctx.fillText(grazeTxt, 20, 90+SAFE.t);
 
   // 關卡狀態（頂部中央）— 只在遊玩中畫，死亡結算不疊字
@@ -1478,6 +1479,14 @@ function rrect(x,y,w,h,r){
   ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
   ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath();
 }
+// Round20：自縮字級適配寬度 — 直式窄屏長句不再裁切（PERFECT→RFECT類問題）
+function setFitFont(txt,maxW,base,weight){
+  let s=base; const w=(weight==null?'':weight);
+  ctx.font=w+s+'px sans-serif';
+  while(s>9&&ctx.measureText(txt).width>maxW){ s--; ctx.font=w+s+'px sans-serif'; }
+  return s;
+}
+
 function drawButton(cx,cy,w,h,label,primary,action,sub){
   const x=cx-w/2, y=cy-h/2;
   ctx.save();
@@ -1526,14 +1535,14 @@ function drawMenu(){
   ctx.font='15px sans-serif'; ctx.fillStyle='rgba(255,255,255,0.7)';
   ctx.fillText(L('CHAMELEON — 特殊關卡挑戰','— SPECIAL STAGE CHALLENGE'), W/2, H/2-130);
   ctx.font='13px sans-serif'; ctx.fillStyle='rgba(255,255,255,0.8)';
-  ctx.fillText(L('撐過特殊關卡 · 擦身拿 S/A/B 評價 · 徽章永久保存','Survive special stages · earn S/A/B ranks · badges are permanent'), W/2, H/2-108);
-  ctx.fillText(L('移動：滑鼠 / 觸控 / WASD','MOVE: MOUSE / TOUCH / WASD'), W/2, H/2-90);
+  {const d1=L('撐過特殊關卡 · 擦身拿 S/A/B 評價 · 徽章永久保存','Survive special stages · earn S/A/B ranks · badges are permanent'); setFitFont(d1,W-32,13); ctx.fillText(d1, W/2, H/2-108);}
+  {const d2=L('移動：滑鼠 / 觸控 / WASD','MOVE: MOUSE / TOUCH / WASD'); setFitFont(d2,W-32,13); ctx.fillText(d2, W/2, H/2-90);}
   ctx.fillStyle='rgba(223,232,255,0.8)';
-  ctx.fillText(L('彈幕成陣：缺口之牆 · 扇形齊射 · 旋轉臂','FORMATIONS: GAP WALLS · FAN VOLLEYS · SPIRAL ARMS'), W/2, H/2-72);
+  {const d3=L('彈幕成陣：缺口之牆 · 扇形齊射 · 旋轉臂','FORMATIONS: GAP WALLS · FAN VOLLEYS · SPIRAL ARMS'); setFitFont(d3,W-32,13); ctx.fillText(d3, W/2, H/2-72);}
   ctx.fillStyle='rgba(94,223,255,0.85)'; ctx.font='13px sans-serif';
   const gt=L('擦身蓄能 · 貼進金環＝極近（×2）· 集滿 '+CFG.grazeNeed+' 次擬態爆發','Skim bullets to charge · inside gold ring = PERFECT (×2) · '+CFG.grazeNeed+' charges = MIMIC BURST');
   if(ctx.measureText(gt).width>W-24) ctx.font='12px sans-serif';
-  ctx.fillText(gt, W/2, H/2-54);
+  setFitFont(gt,W-32,13); ctx.fillText(gt, W/2, H/2-54);
   const board=loadBoard();
   if(board.length>0){
     ctx.fillStyle='#ffd24a'; ctx.font='bold 14px sans-serif';
@@ -1542,7 +1551,7 @@ function drawMenu(){
     for(let i=0;i<Math.min(5,board.length);i++){
       const e=board[i];
       ctx.fillStyle=i===0?'#ffd24a':'rgba(255,255,255,0.7)';
-      ctx.fillText((i+1)+'. '+e.score+L(' 分 · ',' pts · ')+e.cleared+L(' 關',' stages'), W/2, H/2-8+i*20);
+      ctx.fillText((i+1)+'. '+e.score+L(' 分 · ',' pts · ')+e.cleared+L(' 關', e.cleared===1?' stage':' stages'), W/2, H/2-8+i*20);
     }
   } else {
     ctx.fillStyle='rgba(255,255,255,0.4)'; ctx.font='13px sans-serif';
@@ -1551,7 +1560,7 @@ function drawMenu(){
   const gc=gradeCounts();
   if(G.bestTime>0 || gc.total>0){
     const bits=[];
-    if(G.bestTime>0) bits.push(L('最佳 '+G.bestTime.toFixed(1)+'s · '+G.bestStages+' 關','BEST '+G.bestTime.toFixed(1)+'s · '+G.bestStages+' STAGES'));
+    if(G.bestTime>0) bits.push(L('最佳存活 '+G.bestTime.toFixed(1)+'s · 通過 '+G.bestStages+' 關','BEST SURVIVAL '+G.bestTime.toFixed(1)+'s · CLEARED '+G.bestStages));
     if(gc.total>0) bits.push(L('徽章 '+gc.total+'/'+STAGES.length+'（S'+gc.s+' A'+gc.a+' B'+gc.b+'）','BADGES '+gc.total+'/'+STAGES.length+' (S'+gc.s+' A'+gc.a+' B'+gc.b+')'));
     ctx.fillStyle='rgba(255,255,255,0.6)'; ctx.font='13px sans-serif';
     ctx.fillText(bits.join(' · '), W/2, H/2+88);
@@ -1578,12 +1587,13 @@ function drawDead(){
     ctx.fillText(L('差 '+G.lastGap.toFixed(1)+' 秒破紀錄！','SO CLOSE — '+G.lastGap.toFixed(1)+'s OFF THE RECORD!'), W/2, H/2-60);
   }
   ctx.fillStyle='#fff'; ctx.font='bold 24px sans-serif';
-  ctx.fillText(L(Math.floor(G.score)+' 分 · 通過 '+G.stagesCleared+' 關', Math.floor(G.score)+' PTS · '+G.stagesCleared+' STAGES CLEARED'), W/2, H/2-15);
+  ctx.fillText(L(Math.floor(G.score)+' 分 · 通過 '+G.stagesCleared+' 關', Math.floor(G.score)+' PTS · '+G.stagesCleared+' '+(G.stagesCleared===1?'STAGE':'STAGES')+' CLEARED'), W/2, H/2-15);
   ctx.fillStyle='rgba(255,255,255,0.6)'; ctx.font='13px sans-serif';
   ctx.fillText(L('存活 ','ALIVE ')+G.t.toFixed(1)+'s', W/2, H/2+10);
-  ctx.fillStyle='rgba(255,210,74,0.9)'; ctx.font='bold 14px sans-serif';
-  ctx.fillText(L('擦身 '+G.grazeTotal+' 次'+(G.grazePerfect>0?'（極近 '+G.grazePerfect+'）':'')+(G.newGrazeRecord?' ★新擦身紀錄':' · 最佳 '+G.bestGraze),
-    'GRAZES '+G.grazeTotal+(G.grazePerfect>0?' (PERFECT '+G.grazePerfect+')':'')+(G.newGrazeRecord?' ★NEW BEST GRAZE':' · BEST '+G.bestGraze)), W/2, H/2+34);
+  ctx.fillStyle='rgba(255,210,74,0.9)';
+  {const _dgz=L('擦身 '+G.grazeTotal+' 次'+(G.grazePerfect>0?'（極近 '+G.grazePerfect+'）':'')+(G.newGrazeRecord?' ★新擦身紀錄':' · 最佳 '+G.bestGraze),
+    'GRAZE'+(G.grazeTotal===1?'':'S')+' '+G.grazeTotal+(G.grazePerfect>0?' (PERFECT '+G.grazePerfect+')':'')+(G.newGrazeRecord?' ★NEW BEST GRAZE':' · BEST '+G.bestGraze));
+   setFitFont(_dgz,W-40,14,'bold '); ctx.fillText(_dgz, W/2, H/2+34);}
   // Round8：死因留在結算上 — 每次死都知道自己輸在哪
   if(G.killer){
     ctx.fillStyle='rgba(255,120,120,0.9)'; ctx.font='bold 13px sans-serif';
@@ -1595,15 +1605,16 @@ function drawDead(){
   }
   if(G.practice){
     ctx.fillStyle='rgba(94,255,200,0.8)'; ctx.font='12px sans-serif';
-    ctx.fillText(L('練習模式 · 不計排行榜與最佳（徽章照算）','PRACTICE — NO LEADERBOARD/BESTS (BADGES STILL COUNT)'), W/2, H/2+98);
+    {const _pn=L('練習模式 · 不計排行榜與最佳（徽章照算）','PRACTICE — NO LEADERBOARD/BESTS (BADGES STILL COUNT)'); setFitFont(_pn,W-40,12); ctx.fillText(_pn, W/2, H/2+98);}
   } else if(!G.fullRun && G.stageIdx>0){
     ctx.fillStyle='rgba(255,158,94,0.85)'; ctx.font='12px sans-serif';   // Round15：繼續場註記
-    ctx.fillText(L('繼續場 · 不計排行榜（進度與徽章照算）','CONTINUED RUN — NO LEADERBOARD (PROGRESS & BADGES COUNT)'), W/2, H/2+98);
+    {const _cn=L('繼續場 · 不計排行榜（進度與徽章照算）','CONTINUED RUN — NO LEADERBOARD (PROGRESS & BADGES COUNT)'); setFitFont(_cn,W-40,12); ctx.fillText(_cn, W/2, H/2+98);}
   }
   // Round15：死在後面的關卡 →「繼續」直接從該關再戰，不用重打前面
   const bw=Math.min(260,W-72);
   if(G.practice){
     drawButton(W/2, H/2+128, bw, 40, L('重練第 '+(G.stageIdx+1)+' 關','PRACTICE STAGE '+(G.stageIdx+1)), true, ()=>startGame(G.stageIdx), L('練習 · 可拿徽章','PRACTICE · EARNS BADGES'));
+    drawButton(W/2, H/2+178, bw, 40, L('返回主選單','BACK TO MENU'), false, ()=>{ G.mode='menu'; });   // Round20：練習明確出口
   } else if(G.stageIdx>0){
     drawButton(W/2, H/2+128, bw, 40, L('繼續 第 '+(G.stageIdx+1)+' 關','CONTINUE STAGE '+(G.stageIdx+1)), true, ()=>continueRun(G.stageIdx), L('不用重打前面的關卡','SKIP BACK IN WITHOUT REPLAYING'));
     drawButton(W/2, H/2+178, bw, 40, L('從第 1 關重新開始','RESTART FROM STAGE 1'), false, ()=>startGame(0));
@@ -1673,7 +1684,7 @@ function drawBadges(){
   ctx.shadowBlur=0;
   ctx.fillStyle='rgba(255,255,255,0.62)'; ctx.font='13px sans-serif';
   ctx.fillText(L('S '+gc.s+' · A '+gc.a+' · B '+gc.b+' / '+n+' 關'+(G.bestStages>0?' · 已過 '+Math.min(G.bestStages,n)+' 關':''),
-    'S '+gc.s+' · A '+gc.a+' · B '+gc.b+' / '+n+' STAGES'+(G.bestStages>0?' · REACHED STAGE '+Math.min(G.bestStages,n):'')), W/2, H/2-100);
+    'S '+gc.s+' · A '+gc.a+' · B '+gc.b+' / '+n+' STAGES'+(G.bestStages>0?' · CLEARED '+Math.min(G.bestStages,n):'')), W/2, H/2-100);
 
   const cols=5, gap=8, rgap=10, ch=74;
   const cw=Math.min(84,(W-48-gap*(cols-1))/cols);
@@ -1708,18 +1719,18 @@ function drawBadges(){
     }});
   }
   if(gc.s>=n){
-    ctx.fillStyle='#ffd24a'; ctx.shadowBlur=18; ctx.shadowColor='#ffd24a'; ctx.font='bold 14px sans-serif';
-    ctx.fillText(L('全 S 完成 · 變色龍完全體','ALL S CLEARED — CHAMELEON PERFECTED'), W/2, H/2+100);
+    ctx.fillStyle='#ffd24a'; ctx.shadowBlur=18; ctx.shadowColor='#ffd24a';
+    {const _as=L('全 S 完成 · 變色龍完全體','ALL S CLEARED — CHAMELEON PERFECTED'); setFitFont(_as,W-36,14,'bold '); ctx.fillText(_as, W/2, H/2+100);}
     ctx.shadowBlur=0;
   } else if(G.badgeMsgT>0){
     ctx.fillStyle='#ff9e5e'; ctx.font='bold 13px sans-serif';
     ctx.fillText(G.badgeMsg, W/2, H/2+100);
   } else {
-    ctx.fillStyle='rgba(255,255,255,0.55)'; ctx.font='13px sans-serif';
-    ctx.fillText(L('點已解鎖的關卡直接練 · 目標 10 關全 S','TAP AN UNLOCKED STAGE TO PRACTICE · GOAL: ALL 10 AT S'), W/2, H/2+100);
+    ctx.fillStyle='rgba(255,255,255,0.55)';
+    {const _bh=L('點已解鎖的關卡直接練 · 目標 10 關全 S','TAP AN UNLOCKED STAGE TO PRACTICE · GOAL: ALL 10 AT S'); setFitFont(_bh,W-36,13); ctx.fillText(_bh, W/2, H/2+100);}
   }
-  ctx.fillStyle='rgba(255,255,255,0.38)'; ctx.font='11px sans-serif';
-  ctx.fillText(L('練習：不計排行榜與最佳 · 徽章照算','PRACTICE: NO LEADERBOARD/BESTS · BADGES STILL COUNT'), W/2, H/2+120);
+  ctx.fillStyle='rgba(255,255,255,0.38)';
+  {const _bf=L('練習：不計排行榜與最佳 · 徽章照算','PRACTICE: NO LEADERBOARD/BESTS · BADGES STILL COUNT'); setFitFont(_bf,W-36,11); ctx.fillText(_bf, W/2, H/2+120);}
   drawButton(W/2, H/2+152, Math.min(200,W-72), 38, L('返回','BACK'), false, ()=>{ G.mode='menu'; });
 }
 
@@ -1736,30 +1747,30 @@ function drawTutorial(){
   const wide=W>=700;
   const cards=[
     {t:L('拖曳移動','DRAG TO MOVE'), s:L('滑鼠 / 觸控 / WASD','MOUSE / TOUCH / WASD'), ic:'move'},
-    {t:L('貼近彈幕蓄能','SKIM BULLETS TO CHARGE'), s:L('差一點＝分數＋能量','CLOSE CALLS = POINTS & CHARGE'), ic:'graze'},
-    {t:L('集滿＝擬態爆發','FULL CHARGE = MIMIC BURST'), s:L('全場減速，逆轉戰局','SLOW-MO BURST — TURN THE TIDE'), ic:'burst'},
+    {t:L('貼近彈幕蓄能','SKIM BULLETS TO CHARGE'), s:L('擦身會累積蓄能條（HUD 的 CHARGE）','Graze bullets → fill the CHARGE meter'), ic:'graze'},
+    {t:L('集滿＝擬態爆發','FULL CHARGE = MIMIC BURST'), s:L('蓄能 '+CFG.grazeNeed+' 格＝全場子彈減速',CFG.grazeNeed+' charges = slow-mo every bullet'), ic:'burst'},
   ];
   for(let i=0;i<3;i++){
     const c=cards[i];
     let cx,cy,cw,chh,iy,ty,sy;
     if(wide){
       cw=Math.min(220,(W-64)/3-12); chh=Math.min(240,H*0.52);
-      cx=W/2+(i-1)*(cw+12); cy=H*0.42; iy=cy-chh/2+62; ty=cy+chh/2-50; sy=cy+chh/2-28;
+      cx=W/2+(i-1)*(cw+12); cy=H*0.42; iy=cy-chh/2+56; ty=cy+chh/2-50; sy=cy+chh/2-28;
     } else {
-      cw=Math.min(340,W-40); chh=100;
-      cx=W/2; cy=H*0.42+(i-1)*116; iy=cy-22; ty=cy+16; sy=cy+38;
+      cw=Math.min(340,W-40); chh=116;   // Round20：卡加高，圖示與文字分流
+      cx=W/2; cy=H*0.42+(i-1)*124; iy=cy-30; ty=cy+26; sy=cy+48;
     }
     ctx.fillStyle='rgba(255,255,255,0.045)'; ctx.strokeStyle='rgba(192,125,255,0.35)'; ctx.lineWidth=1.5;
     rrect(cx-cw/2,cy-chh/2,cw,chh,14); ctx.fill(); ctx.stroke();
     if(c.ic==='move'){
-      drawChameleon(cx,iy+6,15,'#7dffa0');
+      drawChameleon(cx,iy+6,15,'#7dffa0',-0.55);   // Round20：朝右上定向，捲尾收向左上側
       ctx.strokeStyle='rgba(255,255,255,0.45)'; ctx.lineWidth=2; ctx.setLineDash([5,6]);
-      ctx.beginPath(); ctx.arc(cx,iy+6,32,0.5,2.3); ctx.stroke(); ctx.setLineDash([]);
-      const ax2=cx+Math.cos(2.3)*32, ay2=iy+6+Math.sin(2.3)*32;
+      ctx.beginPath(); ctx.arc(cx,iy+6,26,0.5,2.3); ctx.stroke(); ctx.setLineDash([]);
+      const ax2=cx+Math.cos(2.3)*26, ay2=iy+6+Math.sin(2.3)*26;
       ctx.fillStyle='rgba(255,255,255,0.6)';
       ctx.beginPath(); ctx.moveTo(ax2+8,ay2-3); ctx.lineTo(ax2-3,ay2-9); ctx.lineTo(ax2-1,ay2+5); ctx.closePath(); ctx.fill();
     } else if(c.ic==='graze'){
-      drawChameleon(cx,iy,12,'#7dffa0');
+      drawChameleon(cx,iy,12,'#7dffa0',-0.35);   // Round20：定向避免尾巴压字
       ctx.strokeStyle='rgba(255,210,74,0.85)'; ctx.lineWidth=1.5; ctx.setLineDash([4,5]);
       ctx.beginPath(); ctx.arc(cx,iy,26,0,6.28); ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle='#ff6a4a'; ctx.beginPath(); ctx.arc(cx+26,iy-6,6,0,6.28); ctx.fill();
@@ -1774,17 +1785,17 @@ function drawTutorial(){
       ctx.fillStyle='#5edfff'; ctx.shadowBlur=16; ctx.shadowColor='#5edfff';
       ctx.beginPath(); ctx.arc(cx,iy,6*pu,0,6.28); ctx.fill(); ctx.shadowBlur=0;
     }
-    ctx.fillStyle='#fff'; ctx.font='bold '+(wide?14:13)+'px sans-serif';
+    ctx.fillStyle='#fff'; setFitFont(c.t,cw-16,wide?14:13,'bold ');
     ctx.fillText(c.t, cx, ty);
-    ctx.fillStyle='rgba(255,255,255,0.55)'; ctx.font=(wide?11:10)+'px sans-serif';
+    ctx.fillStyle='rgba(255,255,255,0.55)'; setFitFont(c.s,cw-16,wide?11:10);
     ctx.fillText(c.s, cx, sy);
   }
   const pa=0.6+0.4*Math.sin(performance.now()/300);
   ctx.globalAlpha=pa; ctx.fillStyle='#ffd24a'; ctx.font='bold 17px sans-serif';
   ctx.fillText(L('點一下開始','TAP ANYWHERE TO BEGIN'), W/2, H-SAFE.b-84);
   ctx.globalAlpha=1;
-  ctx.fillStyle='rgba(255,255,255,0.35)'; ctx.font='11px sans-serif';
-  ctx.fillText(L('只顯示這一次 · 之後可從選單 ❓ 重溫','SHOWN ONCE ONLY · REOPEN VIA ❓ ON THE MENU'), W/2, H-SAFE.b-58);
+  ctx.fillStyle='rgba(255,255,255,0.35)';
+  {const _tf=L('只顯示這一次 · 之後可從選單 ❓ 重溫','SHOWN ONCE ONLY · REOPEN VIA ❓ ON THE MENU'); setFitFont(_tf,W-36,11); ctx.fillText(_tf, W/2, H-SAFE.b-58);}
   G.buttons.push({x:0,y:0,w:W,h:H,action:closeTut});
   ctx.restore();
 }
