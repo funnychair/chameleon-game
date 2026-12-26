@@ -307,7 +307,7 @@ function resetGame(){
   G.stagePhase='calm'; G.stageIdx=0; G.curStage=null; G.calmTimer=8; G.introTimer=0; G.activeTimer=0; G.clearTimer=0;
   G.stagesCleared=0; G.loopN=0; G.lastReward=0; G.practice=false; G.fullRun=false;
   G.diffT=0; G.themeCols=['#7dffa0']; G.faceAng=-Math.PI/2; G.grazeFlash=0;
-  G.tailPts=null;   // Round18：新局重建尾巴鏈
+  G.tailPts=null; G.tailSettle=0;   // Round18：新局重建尾巴鏈＋settle計時
   G.readyGo=false; G.readyAuto=0;
   G.buttons.length=0;
   G.wells=[]; G.wellTimer=5;
@@ -769,21 +769,42 @@ function update(dt){
     const T=G.tailPts;
     T[0].x=ax; T[0].y=ay; T[0].ox=ax; T[0].oy=ay;
     const spd2=Math.hypot(p.vx,p.vy);
-    const idle=Math.max(0,1-spd2/230);          // 速度慢→idle高→搖曳明顯；全速移動→純慣性甩動
+    const idle=Math.max(0,1-spd2/230);
+    // Round18c：靜止自動捲尾 — 看「意圖」不看絕對速度：強風關站著也会被吹漂移，
+    // 原本spd2<35永遠不觸發。無按鍵＋無拖曳目標＋非快速＝主觀靜止→計時；~0.8s後漸入捲曲休息pose
+    const _anyKey=G.input.keys['w']||G.input.keys['arrowup']||G.input.keys['s']||G.input.keys['arrowdown']||G.input.keys['a']||G.input.keys['arrowleft']||G.input.keys['d']||G.input.keys['arrowright'];
+    const _drag=G.input.tx!=null&&Math.hypot(G.input.tx-p.x,G.input.ty-p.y)>24;
+    const _still=!_anyKey&&!_drag&&spd2<120;
+    if(_still)G.tailSettle=Math.min(2.5,(G.tailSettle||0)+dt); else G.tailSettle=0;
+    const curlB=Math.max(0,Math.min(1,(G.tailSettle-0.8)/1.4));
+    const segEff=seg*(1-0.10*curlB);            // Round18c-fix：收緊幅度對齊貝塞爾弧長(~27px)，避免捲曲被壓成短stub
     const damp=Math.pow(0.88,dt*60);            // frame-rate-independent damping
+    const ca2=Math.cos(G.faceAng), sa2=Math.sin(G.faceAng);
+    const tc2=0.85+0.15*Math.sin(G.t*2.4);      // 與rest pose同相呼吸
+    const bez=(t,a,b,c)=>{const it=1-t;return it*it*a+2*it*t*b+t*t*c;};
     for(let i=1;i<n;i++){
       const pt=T[i],prev=T[i-1];
       const vx=(pt.x-pt.ox)*damp, vy=(pt.y-pt.oy)*damp;
       pt.ox=pt.x; pt.oy=pt.y;
       let dx=pt.x-prev.x, dy=pt.y-prev.y; const dd=Math.hypot(dx,dy)||1;
-      const sw=Math.sin(G.t*2.6-i*0.85)*r*(0.10+0.22*idle)*(i/(n-1));   // Round18b：行波baseline恒有＋靜止放大→移動中也在蕩
+      const sw=Math.sin(G.t*2.2-i*0.85)*r*(0.08+0.10*idle)*(i/(n-1));   // Round18c：振幅下調(原0.10+0.22停時太激烈)＋頻率緩
       pt.x+=vx+(-dy/dd)*sw; pt.y+=vy+(dx/dd)*sw;
+      if(curlB>0){                                              // 捲曲目標：兩段二次貝塞尔（局部座標×faceAng旋轉）
+        const u=i/(n-1);
+        let lx,ly;
+        if(u<0.5){const t=u/0.5; lx=bez(t,-0.7*r,-1.7*r,-2.05*r); ly=bez(t,0,-0.15*r*tc2,-0.85*r*tc2);}
+        else{const t=(u-0.5)/0.5; lx=bez(t,-2.05*r,-2.3*r,-1.55*r); ly=bez(t,-0.85*r*tc2,-1.5*r*tc2,-1.5*r*tc2);}
+        const tx=p.x+lx*ca2-ly*sa2, ty=p.y+lx*sa2+ly*ca2;
+        const pull=curlB*Math.min(1,10*dt);
+        pt.x+=(tx-pt.x)*pull; pt.y+=(ty-pt.y)*pull;
+        if(curlB>0.6){pt.ox=pt.x; pt.oy=pt.y;}                  // 全定居：慣性歸零，尾巴安静盤起
+      }
     }
-    for(let k=0;k<3;k++){                        // 距離約束×3 pass：鏈長固定、根錨定身体
+    for(let k=0;k<3;k++){                        // 距離約束×3 pass：根錨定身体，鏈長固定(捲尾時收緊)
       for(let i=1;i<n;i++){
         const a=T[i-1],b=T[i];
         const dx=b.x-a.x, dy=b.y-a.y; const d=Math.hypot(dx,dy)||0.0001;
-        const f=(d-seg)/d;
+        const f=(d-segEff)/d;
         b.x-=dx*f; b.y-=dy*f;
       }
     }
